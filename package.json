@@ -1,0 +1,17 @@
+{
+  "name": "profile-curator",
+  "version": "1.0.0",
+  "description": "Profile Curator — Triwin domain-restricted Google Apps Script Web App for selecting Google Drive resume folders and submitting Job Descriptions.",
+  "private": true,
+  "scripts": {
+    "deploy": "./deploy.sh",
+    "deploy:new": "./deploy.sh --new",
+    "push": "npx @google/clasp push --force",
+    "open": "npx @google/clasp open",
+    "logs": "npx @google/clasp logs",
+    "login": "npx @google/clasp login"
+  },
+  "devDependencies": {
+    "@google/clasp": "^2.4.2"
+  }
+}

@@ -1,0 +1,603 @@
+<script>
+  (function () {
+    'use strict';
+
+    var MAX_JD = (window.APP_CONFIG && window.APP_CONFIG.maxJdLength) || 50000;
+
+    // Application state
+    var state = {
+      selectedFolder: null,       // Full folder details object
+      pickerTab: 'browse',        // 'browse' | 'url'
+      currentBrowseFolder: null,  // { id, name, isRoot }
+      highlightedFolderId: null,  // Selected row in modal
+      isSearchMode: false,
+      isSubmitting: false
+    };
+
+    // DOM elements
+    var els = {
+      step1Badge: document.getElementById('step1Badge'),
+      step2Badge: document.getElementById('step2Badge'),
+      folderEmptyState: document.getElementById('folderEmptyState'),
+      folderSelectedState: document.getElementById('folderSelectedState'),
+      openPickerBtn: document.getElementById('openPickerBtn'),
+      openUrlTabBtn: document.getElementById('openUrlTabBtn'),
+      changeFolderBtn: document.getElementById('changeFolderBtn'),
+      selectedFolderName: document.getElementById('selectedFolderName'),
+      selectedFolderPath: document.getElementById('selectedFolderPath'),
+      selectedResumeCount: document.getElementById('selectedResumeCount'),
+      selectedTotalFiles: document.getElementById('selectedTotalFiles'),
+      selectedLastUpdated: document.getElementById('selectedLastUpdated'),
+      openInDriveLink: document.getElementById('openInDriveLink'),
+      sampleFilesWrap: document.getElementById('sampleFilesWrap'),
+      sampleFilesList: document.getElementById('sampleFilesList'),
+
+      jdTextarea: document.getElementById('jdTextarea'),
+      jdCharCounter: document.getElementById('jdCharCounter'),
+      jdWordCounter: document.getElementById('jdWordCounter'),
+      jdProgressFill: document.getElementById('jdProgressFill'),
+      pasteJdBtn: document.getElementById('pasteJdBtn'),
+      clearJdBtn: document.getElementById('clearJdBtn'),
+
+      readyFolder: document.getElementById('readyFolder'),
+      readyJd: document.getElementById('readyJd'),
+      submitBtn: document.getElementById('submitBtn'),
+      submitBtnLabel: document.getElementById('submitBtnLabel'),
+
+      resultCard: document.getElementById('resultCard'),
+      resultSubtitle: document.getElementById('resultSubtitle'),
+      resRequestId: document.getElementById('resRequestId'),
+      resFolderName: document.getElementById('resFolderName'),
+      resResumeCount: document.getElementById('resResumeCount'),
+      resJdStats: document.getElementById('resJdStats'),
+      newSessionBtn: document.getElementById('newSessionBtn'),
+
+      pickerBackdrop: document.getElementById('pickerBackdrop'),
+      closePickerBtn: document.getElementById('closePickerBtn'),
+      cancelPickerBtn: document.getElementById('cancelPickerBtn'),
+      confirmFolderBtn: document.getElementById('confirmFolderBtn'),
+      modalFooterHint: document.getElementById('modalFooterHint'),
+      tabBrowse: document.getElementById('tabBrowse'),
+      tabUrl: document.getElementById('tabUrl'),
+      browsePane: document.getElementById('browsePane'),
+      urlPane: document.getElementById('urlPane'),
+      folderSearchInput: document.getElementById('folderSearchInput'),
+      folderSearchBtn: document.getElementById('folderSearchBtn'),
+      clearSearchBtn: document.getElementById('clearSearchBtn'),
+      breadcrumbsBar: document.getElementById('breadcrumbsBar'),
+      folderListContainer: document.getElementById('folderListContainer'),
+      folderUrlInput: document.getElementById('folderUrlInput'),
+
+      toastContainer: document.getElementById('toastContainer')
+    };
+
+    // ─── Event Bindings ──────────────────────────────────────────
+    els.openPickerBtn.addEventListener('click', function () {
+      openPicker('browse');
+    });
+    els.openUrlTabBtn.addEventListener('click', function () {
+      openPicker('url');
+    });
+    els.changeFolderBtn.addEventListener('click', function () {
+      openPicker('browse');
+    });
+
+    els.closePickerBtn.addEventListener('click', closePicker);
+    els.cancelPickerBtn.addEventListener('click', closePicker);
+    els.pickerBackdrop.addEventListener('click', function (e) {
+      if (e.target === els.pickerBackdrop) closePicker();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && els.pickerBackdrop.classList.contains('open')) {
+        closePicker();
+      }
+    });
+
+    els.tabBrowse.addEventListener('click', function () {
+      switchPickerTab('browse');
+    });
+    els.tabUrl.addEventListener('click', function () {
+      switchPickerTab('url');
+    });
+
+    els.folderSearchBtn.addEventListener('click', runFolderSearch);
+    els.folderSearchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runFolderSearch();
+      }
+    });
+    els.clearSearchBtn.addEventListener('click', function () {
+      els.folderSearchInput.value = '';
+      state.isSearchMode = false;
+      els.clearSearchBtn.classList.add('hidden');
+      loadDriveFolder('root');
+    });
+
+    els.folderUrlInput.addEventListener('input', updateConfirmButtonState);
+    els.folderUrlInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        confirmFolderSelection();
+      }
+    });
+
+    els.confirmFolderBtn.addEventListener('click', confirmFolderSelection);
+
+    // Job Description events
+    els.jdTextarea.addEventListener('input', updateJdMetrics);
+    els.jdTextarea.addEventListener('paste', function (e) {
+      var clipboard = e.clipboardData || window.clipboardData;
+      if (!clipboard) return;
+      var pasted = clipboard.getData('text') || '';
+      var currentLen = els.jdTextarea.value.length;
+      var selectionLen =
+        (els.jdTextarea.selectionEnd || 0) - (els.jdTextarea.selectionStart || 0);
+      var projected = currentLen - selectionLen + pasted.length;
+      if (projected > MAX_JD) {
+        showToast(
+          'Pasted text exceeded ' +
+            MAX_JD.toLocaleString() +
+            ' characters and was automatically trimmed.',
+          'warning'
+        );
+      }
+    });
+
+    els.pasteJdBtn.addEventListener('click', function () {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        showToast('Use Ctrl+V / Cmd+V to paste directly into the box.', 'info');
+        els.jdTextarea.focus();
+        return;
+      }
+      navigator.clipboard
+        .readText()
+        .then(function (text) {
+          if (!text) {
+            showToast('Clipboard is empty.', 'warning');
+            return;
+          }
+          if (text.length > MAX_JD) {
+            els.jdTextarea.value = text.slice(0, MAX_JD);
+            showToast(
+              'Clipboard text trimmed to ' + MAX_JD.toLocaleString() + ' characters.',
+              'warning'
+            );
+          } else {
+            els.jdTextarea.value = text;
+            showToast('Job Description pasted from clipboard.', 'success');
+          }
+          updateJdMetrics();
+        })
+        .catch(function () {
+          showToast('Clipboard access denied. Press Ctrl+V / Cmd+V in the box.', 'warning');
+          els.jdTextarea.focus();
+        });
+    });
+
+    els.clearJdBtn.addEventListener('click', function () {
+      if (!els.jdTextarea.value) return;
+      els.jdTextarea.value = '';
+      updateJdMetrics();
+      els.jdTextarea.focus();
+    });
+
+    els.submitBtn.addEventListener('click', handleSubmit);
+    els.newSessionBtn.addEventListener('click', resetSession);
+
+    // ─── Drive Picker Logic ──────────────────────────────────────
+    function openPicker(initialTab) {
+      els.pickerBackdrop.classList.add('open');
+      state.highlightedFolderId = null;
+      switchPickerTab(initialTab || 'browse');
+      if (initialTab !== 'url') {
+        loadDriveFolder('root');
+      } else {
+        setTimeout(function () {
+          els.folderUrlInput.focus();
+        }, 50);
+      }
+    }
+
+    function closePicker() {
+      els.pickerBackdrop.classList.remove('open');
+    }
+
+    function switchPickerTab(tab) {
+      state.pickerTab = tab;
+      var isBrowse = tab === 'browse';
+      els.tabBrowse.classList.toggle('active', isBrowse);
+      els.tabBrowse.setAttribute('aria-selected', String(isBrowse));
+      els.tabUrl.classList.toggle('active', !isBrowse);
+      els.tabUrl.setAttribute('aria-selected', String(!isBrowse));
+
+      els.browsePane.classList.toggle('hidden', !isBrowse);
+      els.urlPane.classList.toggle('hidden', isBrowse);
+
+      els.modalFooterHint.textContent = isBrowse
+        ? 'Click a folder to select, or double-click to open.'
+        : 'Paste a Google Drive folder link or ID.';
+
+      if (isBrowse && !state.currentBrowseFolder) {
+        loadDriveFolder('root');
+      }
+      updateConfirmButtonState();
+    }
+
+    function renderLoadingSkeleton() {
+      els.folderListContainer.innerHTML =
+        '<div class="skeleton-list">' +
+        '<div class="skeleton-row"></div>' +
+        '<div class="skeleton-row"></div>' +
+        '<div class="skeleton-row"></div>' +
+        '<div class="skeleton-row"></div>' +
+        '</div>';
+    }
+
+    function loadDriveFolder(folderId) {
+      state.highlightedFolderId = null;
+      state.isSearchMode = false;
+      els.clearSearchBtn.classList.add('hidden');
+      renderLoadingSkeleton();
+      updateConfirmButtonState();
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          state.currentBrowseFolder = res.currentFolder;
+          renderBreadcrumbs(res.breadcrumbs);
+          renderFolderRows(res.folders, res.hasMore);
+          updateConfirmButtonState();
+        })
+        .withFailureHandler(function (err) {
+          els.folderListContainer.innerHTML =
+            '<div class="modal-empty">Could not load Drive folders. ' +
+            escapeHtml(err.message || '') +
+            '</div>';
+          showToast(err.message || 'Failed to load Drive folders.', 'error');
+        })
+        .listDriveFolders(folderId);
+    }
+
+    function runFolderSearch() {
+      var query = (els.folderSearchInput.value || '').trim();
+      if (!query) {
+        loadDriveFolder('root');
+        return;
+      }
+
+      state.highlightedFolderId = null;
+      state.isSearchMode = true;
+      els.clearSearchBtn.classList.remove('hidden');
+      els.breadcrumbsBar.innerHTML =
+        '<span>Search results for <strong>"' + escapeHtml(query) + '"</strong></span>';
+      renderLoadingSkeleton();
+      updateConfirmButtonState();
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          renderFolderRows(res.folders, res.hasMore);
+          updateConfirmButtonState();
+        })
+        .withFailureHandler(function (err) {
+          els.folderListContainer.innerHTML =
+            '<div class="modal-empty">Search failed. ' +
+            escapeHtml(err.message || '') +
+            '</div>';
+          showToast(err.message || 'Folder search failed.', 'error');
+        })
+        .searchDriveFolders(query);
+    }
+
+    function renderBreadcrumbs(breadcrumbs) {
+      els.breadcrumbsBar.innerHTML = '';
+      (breadcrumbs || []).forEach(function (crumb, idx) {
+        if (idx > 0) {
+          var sep = document.createElement('span');
+          sep.textContent = '/';
+          els.breadcrumbsBar.appendChild(sep);
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'crumb-btn' + (idx === breadcrumbs.length - 1 ? ' current' : '');
+        btn.textContent = crumb.name;
+        if (idx < breadcrumbs.length - 1) {
+          btn.addEventListener('click', function () {
+            loadDriveFolder(crumb.id);
+          });
+        }
+        els.breadcrumbsBar.appendChild(btn);
+      });
+    }
+
+    function renderFolderRows(folders, hasMore) {
+      if (!folders || folders.length === 0) {
+        var msg = state.isSearchMode
+          ? 'No matching folders found.'
+          : 'No subfolders here. You can still select this current folder.';
+        els.folderListContainer.innerHTML = '<div class="modal-empty">' + msg + '</div>';
+        return;
+      }
+
+      var ul = document.createElement('ul');
+      ul.className = 'folder-list';
+
+      folders.forEach(function (folder) {
+        var li = document.createElement('li');
+        li.className = 'folder-row';
+        li.dataset.id = folder.id;
+
+        li.innerHTML =
+          '<div class="folder-row-left">' +
+          '<svg class="folder-row-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">' +
+          '<path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>' +
+          '</svg>' +
+          '<span class="folder-row-name">' + escapeHtml(folder.name) + '</span>' +
+          '</div>' +
+          '<div class="folder-row-meta">' +
+          '<span class="folder-row-date">' + escapeHtml(folder.lastUpdated) + '</span>' +
+          '<button type="button" class="open-sub-btn">Open →</button>' +
+          '</div>';
+
+        li.addEventListener('click', function () {
+          Array.prototype.forEach.call(ul.querySelectorAll('.folder-row'), function (r) {
+            r.classList.remove('selected');
+          });
+          li.classList.add('selected');
+          state.highlightedFolderId = folder.id;
+          updateConfirmButtonState();
+        });
+
+        li.addEventListener('dblclick', function () {
+          loadDriveFolder(folder.id);
+        });
+
+        var openBtn = li.querySelector('.open-sub-btn');
+        openBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          loadDriveFolder(folder.id);
+        });
+
+        ul.appendChild(li);
+      });
+
+      els.folderListContainer.innerHTML = '';
+      els.folderListContainer.appendChild(ul);
+
+      if (hasMore) {
+        var note = document.createElement('div');
+        note.className = 'modal-empty';
+        note.style.padding = '12px';
+        note.textContent = 'Showing first 50 folders. Use search to narrow results.';
+        els.folderListContainer.appendChild(note);
+      }
+    }
+
+    function updateConfirmButtonState() {
+      if (state.pickerTab === 'url') {
+        var hasUrl = (els.folderUrlInput.value || '').trim().length > 0;
+        els.confirmFolderBtn.disabled = !hasUrl;
+        els.confirmFolderBtn.textContent = 'Select Folder';
+        return;
+      }
+
+      if (state.highlightedFolderId) {
+        els.confirmFolderBtn.disabled = false;
+        els.confirmFolderBtn.textContent = 'Select Folder';
+      } else if (
+        !state.isSearchMode &&
+        state.currentBrowseFolder &&
+        !state.currentBrowseFolder.isRoot
+      ) {
+        els.confirmFolderBtn.disabled = false;
+        els.confirmFolderBtn.textContent =
+          'Select "' + truncate(state.currentBrowseFolder.name, 20) + '"';
+      } else {
+        els.confirmFolderBtn.disabled = true;
+        els.confirmFolderBtn.textContent = 'Select Folder';
+      }
+    }
+
+    function confirmFolderSelection() {
+      var targetIdOrUrl = '';
+      if (state.pickerTab === 'url') {
+        targetIdOrUrl = (els.folderUrlInput.value || '').trim();
+      } else if (state.highlightedFolderId) {
+        targetIdOrUrl = state.highlightedFolderId;
+      } else if (state.currentBrowseFolder && !state.currentBrowseFolder.isRoot) {
+        targetIdOrUrl = state.currentBrowseFolder.id;
+      }
+
+      if (!targetIdOrUrl) return;
+
+      els.confirmFolderBtn.disabled = true;
+      els.confirmFolderBtn.innerHTML = '<span class="spinner"></span> Loading...';
+
+      google.script.run
+        .withSuccessHandler(function (details) {
+          state.selectedFolder = details;
+          renderSelectedFolder(details);
+          closePicker();
+          updateReadiness();
+          showToast('Folder "' + details.name + '" selected.', 'success');
+        })
+        .withFailureHandler(function (err) {
+          showToast(err.message || 'Unable to select folder.', 'error');
+          updateConfirmButtonState();
+        })
+        .getFolderDetails(targetIdOrUrl);
+    }
+
+    function renderSelectedFolder(folder) {
+      els.folderEmptyState.classList.add('hidden');
+      els.folderSelectedState.classList.remove('hidden');
+
+      els.selectedFolderName.textContent = folder.name;
+      els.selectedFolderPath.textContent = folder.path || folder.name;
+      els.selectedResumeCount.textContent =
+        folder.resumeCount + (folder.resumeCount === 1 ? ' resume detected' : ' resumes detected');
+      els.selectedTotalFiles.textContent =
+        folder.totalFiles + (folder.totalFiles === 1 ? ' total file' : ' total files');
+      els.selectedLastUpdated.textContent = 'Updated ' + (folder.lastUpdated || 'recently');
+      els.openInDriveLink.href = folder.url;
+
+      if (folder.sampleFiles && folder.sampleFiles.length > 0) {
+        els.sampleFilesWrap.classList.remove('hidden');
+        els.sampleFilesList.innerHTML = folder.sampleFiles
+          .map(function (f) {
+            return (
+              '<span class="file-pill" title="' +
+              escapeHtml(f.name) +
+              '">' +
+              escapeHtml(f.name) +
+              '</span>'
+            );
+          })
+          .join('');
+      } else {
+        els.sampleFilesWrap.classList.add('hidden');
+      }
+    }
+
+    // ─── Job Description Metrics ─────────────────────────────────
+    function updateJdMetrics() {
+      var val = els.jdTextarea.value || '';
+      if (val.length > MAX_JD) {
+        val = val.slice(0, MAX_JD);
+        els.jdTextarea.value = val;
+      }
+
+      var charCount = val.length;
+      var words = val.trim() ? val.trim().split(/\s+/).filter(Boolean).length : 0;
+      var pct = Math.min(100, (charCount / MAX_JD) * 100);
+
+      els.jdCharCounter.textContent =
+        charCount.toLocaleString() + ' / ' + MAX_JD.toLocaleString() + ' characters';
+      els.jdWordCounter.textContent = words.toLocaleString() + (words === 1 ? ' word' : ' words');
+      els.jdProgressFill.style.width = pct + '%';
+
+      els.jdCharCounter.classList.remove('warning', 'limit');
+      els.jdProgressFill.classList.remove('warning', 'limit');
+
+      if (charCount >= MAX_JD) {
+        els.jdCharCounter.classList.add('limit');
+        els.jdProgressFill.classList.add('limit');
+      } else if (pct >= 90) {
+        els.jdCharCounter.classList.add('warning');
+        els.jdProgressFill.classList.add('warning');
+      }
+
+      updateReadiness();
+    }
+
+    function updateReadiness() {
+      var hasFolder = Boolean(state.selectedFolder && state.selectedFolder.id);
+      var hasJd = Boolean((els.jdTextarea.value || '').trim().length > 0);
+
+      els.readyFolder.classList.toggle('ready', hasFolder);
+      els.readyJd.classList.toggle('ready', hasJd);
+
+      els.step1Badge.classList.toggle('completed', hasFolder);
+      els.step1Badge.textContent = hasFolder ? '✓' : '1';
+
+      els.step2Badge.classList.toggle('completed', hasJd);
+      els.step2Badge.textContent = hasJd ? '✓' : '2';
+
+      els.submitBtn.disabled = !(hasFolder && hasJd) || state.isSubmitting;
+    }
+
+    // ─── Submit Curation Request ─────────────────────────────────
+    function handleSubmit() {
+      if (state.isSubmitting) return;
+      if (!state.selectedFolder) {
+        showToast('Please select a Google Drive folder first.', 'warning');
+        return;
+      }
+
+      var jdText = els.jdTextarea.value || '';
+      if (!jdText.trim()) {
+        showToast('Please paste a Job Description.', 'warning');
+        els.jdTextarea.focus();
+        return;
+      }
+
+      state.isSubmitting = true;
+      updateReadiness();
+      els.submitBtn.innerHTML = '<span class="spinner"></span> Preparing Curation...';
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          state.isSubmitting = false;
+          els.submitBtn.innerHTML = '<span id="submitBtnLabel">Curate Profiles</span>';
+          updateReadiness();
+
+          els.resultSubtitle.textContent =
+            'Submitted by ' + res.submittedBy + ' · ' + res.submittedAt;
+          els.resRequestId.textContent = res.requestId;
+          els.resFolderName.textContent = res.folder.name;
+          els.resResumeCount.textContent =
+            res.folder.resumeCount + ' of ' + res.folder.totalFiles + ' files';
+          els.resJdStats.textContent =
+            res.jdStats.characters.toLocaleString() +
+            ' chars · ' +
+            res.jdStats.words.toLocaleString() +
+            ' words';
+
+          els.resultCard.classList.remove('hidden');
+          els.resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          showToast('Profile curation request registered (' + res.requestId + ').', 'success');
+        })
+        .withFailureHandler(function (err) {
+          state.isSubmitting = false;
+          els.submitBtn.innerHTML = '<span id="submitBtnLabel">Curate Profiles</span>';
+          updateReadiness();
+          showToast(err.message || 'Submission failed.', 'error');
+        })
+        .submitCurationRequest({
+          folderId: state.selectedFolder.id,
+          jobDescription: jdText
+        });
+    }
+
+    function resetSession() {
+      state.selectedFolder = null;
+      els.folderSelectedState.classList.add('hidden');
+      els.folderEmptyState.classList.remove('hidden');
+      els.jdTextarea.value = '';
+      els.resultCard.classList.add('hidden');
+      updateJdMetrics();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // ─── Utilities ───────────────────────────────────────────────
+    function showToast(message, type) {
+      var toast = document.createElement('div');
+      toast.className = 'toast ' + (type || '');
+      toast.textContent = message;
+      els.toastContainer.appendChild(toast);
+      setTimeout(function () {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.25s ease';
+        setTimeout(function () {
+          if (toast.parentNode) toast.parentNode.removeChild(toast);
+        }, 260);
+      }, 4000);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function truncate(str, max) {
+      if (!str || str.length <= max) return str;
+      return str.slice(0, max - 1) + '…';
+    }
+
+    // Initialize counters
+    updateJdMetrics();
+  })();
+</script>
